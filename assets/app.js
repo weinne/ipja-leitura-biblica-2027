@@ -1,6 +1,7 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const KEY = 'ipja.leitura.2027';
+const HL_KEY = 'ipja.leitura.highlights';
 const FONT_KEY = 'ipja.leitura.fontSize';
 const VOICE_KEY = 'ipja.leitura.voice';
 const MAIN_YEAR = 2027;
@@ -159,6 +160,69 @@ function pickPtBrMaleVoice() {
     if (match) return match;
   }
   return pt[0];
+}
+function readHighlights() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(HL_KEY) || '{}');
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+      if (Array.isArray(v)) {
+        const clean = [...new Set(v.filter(n => Number.isInteger(n) && n > 0))].sort((a, b) => a - b);
+        if (clean.length) out[k] = clean;
+      }
+    }
+    return out;
+  } catch { return {}; }
+}
+function writeHighlights(value) {
+  try { localStorage.setItem(HL_KEY, JSON.stringify(value)); } catch {}
+}
+function formatVerseRanges(nums) {
+  const s = [...new Set(nums)].sort((a, b) => a - b);
+  if (!s.length) return '';
+  const ranges = [];
+  let start = s[0], end = s[0];
+  for (let i = 1; i < s.length; i++) {
+    if (s[i] === end + 1) end = s[i];
+    else { ranges.push(start === end ? String(start) : start + '–' + end); start = end = s[i]; }
+  }
+  ranges.push(start === end ? String(start) : start + '–' + end);
+  return ranges.join(', ');
+}
+function formatSelectedQuote(selected) {
+  if (!selected.length) return '';
+  const byCh = new Map();
+  for (const item of selected) {
+    const key = item.book + ' ' + item.ch;
+    if (!byCh.has(key)) byCh.set(key, []);
+    byCh.get(key).push(item);
+  }
+  const refs = [];
+  const texts = [];
+  for (const [chKey, items] of byCh) {
+    items.sort((a, b) => a.v - b.v);
+    refs.push(chKey + ':' + formatVerseRanges(items.map(x => x.v)));
+    for (const x of items) texts.push(items.length > 1 ? x.v + ' ' + x.text : x.text);
+  }
+  return '“' + texts.join(' ') + '”\n— ' + refs.join('; ') + ' (ONBV)';
+}
+async function copyText(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try { await navigator.clipboard.writeText(text); return true; } catch {}
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch { return false; }
 }
 async function openReader(date, index, reading, onToggle) {
   if (closeReader) closeReader();
@@ -358,6 +422,8 @@ async function openReader(date, index, reading, onToggle) {
     if (canSpeak() && window.speechSynthesis.removeEventListener) {
       window.speechSynthesis.removeEventListener('voiceschanged', updateListenVisibility);
     }
+    body.removeEventListener('scroll', positionPopover);
+    window.removeEventListener('resize', positionPopover);
     overlay.remove();
     document.body.style.overflow = prevOverflow;
     document.removeEventListener('keydown', onKey);
@@ -381,15 +447,95 @@ async function openReader(date, index, reading, onToggle) {
       make('button', {type:'button', class:'reader-ctrl reader-close', 'aria-label':'Fechar leitura', onClick:cleanup}, '×')
     )
   );
+  // Seleção de versículos para destacar, copiar e compartilhar
+  let highlights = readHighlights();
+  const selMap = new Map(); // key "book ch:v" -> {book, ch, v, text, el, chKey}
+  const selBar = make('div', {class:'reader-sel', hidden:true});
+  const selRef = make('span', {class:'reader-sel-ref'});
+  const hlBtn = make('button', {type:'button', class:'reader-sel-btn reader-sel-hl'}, 'Destacar');
+  const copyBtn = make('button', {type:'button', class:'reader-sel-btn reader-sel-copy'}, 'Copiar');
+  const canShare = typeof navigator.share === 'function';
+  const shareBtn = canShare ? make('button', {type:'button', class:'reader-sel-btn reader-sel-share'}, 'Compartilhar') : null;
+  const clearSelBtn = make('button', {type:'button', class:'reader-sel-close', 'aria-label':'Limpar seleção'}, '×');
+  selBar.append(
+    make('div', {class:'reader-sel-head'}, selRef, clearSelBtn),
+    make('div', {class:'reader-sel-actions'}, hlBtn, copyBtn, shareBtn)
+  );
+  const isHighlighted = (chKey, v) => (highlights[chKey] || []).includes(v);
+  let lastSelEl = null;
+  const positionPopover = () => {
+    if (selBar.hidden || !lastSelEl) return;
+    const sheetRect = sheet.getBoundingClientRect();
+    const bodyRect = body.getBoundingClientRect();
+    const vRect = lastSelEl.getBoundingClientRect();
+    const popH = selBar.offsetHeight || 82;
+    const minTop = bodyRect.top - sheetRect.top + 8;
+    const maxTop = bodyRect.bottom - sheetRect.top - popH - 8;
+    let top = vRect.top - sheetRect.top - popH - 8;
+    if (top < minTop) top = vRect.bottom - sheetRect.top + 8;
+    top = Math.max(minTop, Math.min(maxTop, top));
+    selBar.style.top = Math.round(top) + 'px';
+  };
+  const syncSelUI = () => {
+    const items = [...selMap.values()];
+    if (!items.length) { selBar.hidden = true; lastSelEl = null; return; }
+    selBar.hidden = false;
+    if (!lastSelEl || !items.some(it => it.el === lastSelEl)) lastSelEl = items[items.length - 1].el;
+    const byCh = new Map();
+    for (const it of items) {
+      if (!byCh.has(it.chKey)) byCh.set(it.chKey, []);
+      byCh.get(it.chKey).push(it.v);
+    }
+    selRef.textContent = [...byCh.entries()].map(([k, vs]) => k + ':' + formatVerseRanges(vs)).join('; ');
+    const allHl = items.every(it => isHighlighted(it.chKey, it.v));
+    hlBtn.textContent = allHl ? 'Remover destaque' : 'Destacar';
+    copyBtn.textContent = 'Copiar';
+    if (shareBtn) shareBtn.textContent = 'Compartilhar';
+    positionPopover();
+  };
+  const clearSelection = () => {
+    for (const it of selMap.values()) it.el.classList.remove('selected');
+    selMap.clear();
+    syncSelUI();
+  };
+  clearSelBtn.addEventListener('click', clearSelection);
+  hlBtn.addEventListener('click', () => {
+    const items = [...selMap.values()];
+    if (!items.length) return;
+    highlights = readHighlights();
+    const removeAll = items.every(it => isHighlighted(it.chKey, it.v));
+    for (const it of items) {
+      const set = new Set(highlights[it.chKey] || []);
+      if (removeAll) set.delete(it.v); else set.add(it.v);
+      if (set.size) highlights[it.chKey] = [...set].sort((a, b) => a - b);
+      else delete highlights[it.chKey];
+      it.el.classList.toggle('hl', !removeAll);
+    }
+    writeHighlights(highlights);
+    clearSelection();
+  });
+  copyBtn.addEventListener('click', async () => {
+    const ok = await copyText(formatSelectedQuote([...selMap.values()]));
+    copyBtn.textContent = ok ? 'Copiado ✓' : 'Erro';
+    setTimeout(() => { if (!selBar.hidden) copyBtn.textContent = 'Copiar'; }, 1600);
+  });
+  if (shareBtn) shareBtn.addEventListener('click', async () => {
+    const text = formatSelectedQuote([...selMap.values()]);
+    try { await navigator.share({ text }); }
+    catch (err) { if (err && err.name === 'AbortError') return; }
+  });
+
   const footerBar = make('div', {class:'reader-foot'},
     make('div', {class:'reader-actions'}, markBtn, make('button', {type:'button', class:'btn secondary', onClick:cleanup}, 'Fechar'))
   );
-  const sheet = make('div', {class:'reader-sheet', role:'dialog', 'aria-modal':'true', 'aria-label':'Leitura de ' + reading.reference}, header, sublinks, audioBar, body, footerBar);
+  const sheet = make('div', {class:'reader-sheet', role:'dialog', 'aria-modal':'true', 'aria-label':'Leitura de ' + reading.reference}, header, sublinks, audioBar, body, selBar, footerBar);
   const overlay = make('div', {class:'reader-overlay', onClick:e => { if (e.target === overlay) cleanup(); }}, sheet);
   document.body.style.overflow = 'hidden';
   document.body.append(overlay);
   document.addEventListener('keydown', onKey);
   window.addEventListener('pagehide', stopSpeech);
+  body.addEventListener('scroll', positionPopover, {passive: true});
+  window.addEventListener('resize', positionPopover);
   try {
     const idx = await getBibleIndex();
     const first = reading.chapters[0];
@@ -414,9 +560,24 @@ async function openReader(date, index, reading, onToggle) {
       if (!verses) throw Error('chapter');
       const heading = reading.chapters.length > 1 ? make('h4', {}, bookName + ' ' + chNum) : null;
       queue.push({el: heading, text: bookName + ', capítulo ' + chNum + '.', label: bookName + ' ' + chNum});
+      const chKey = bookName + ' ' + chNum;
       const vEls = verses.map((txt, vi) => {
-        const p = make('p', {class:'verse'}, make('sup', {}, String(vi + 1)), ' ', txt);
-        queue.push({el: p, text: txt, label: (reading.chapters.length > 1 ? chNum + ':' : 'v. ') + (vi + 1) + '/' + verses.length});
+        const vNum = vi + 1;
+        const p = make('p', {class:'verse' + (isHighlighted(chKey, vNum) ? ' hl' : '')}, make('sup', {}, String(vNum)), ' ', txt);
+        const selKey = chKey + ':' + vNum;
+        p.addEventListener('click', () => {
+          if (selMap.has(selKey)) {
+            selMap.delete(selKey);
+            p.classList.remove('selected');
+            if (lastSelEl === p) lastSelEl = null;
+          } else {
+            selMap.set(selKey, {book: bookName, ch: chNum, chKey, v: vNum, text: txt, el: p});
+            p.classList.add('selected');
+            lastSelEl = p;
+          }
+          syncSelUI();
+        });
+        queue.push({el: p, text: txt, label: (reading.chapters.length > 1 ? chNum + ':' : 'v. ') + vNum + '/' + verses.length});
         return p;
       });
       sections.push(make('section', {class:'reader-chapter'}, heading, vEls));
@@ -486,7 +647,10 @@ function monthPage() {
     pendingNotice()];
 }
 function exportProgress(){
-  const file=new Blob([JSON.stringify({version:1,year:MAIN_YEAR,progress:readProgress()},null,2)],{type:'application/json'});
+  const payload = {version:1,year:MAIN_YEAR,progress:readProgress()};
+  const hl = readHighlights();
+  if (Object.keys(hl).length) payload.highlights = hl;
+  const file=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
   const url=URL.createObjectURL(file);const a=make('a',{href:url,download:'leitura-ipja-2027-backup.json'});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function importProgress(e){
@@ -498,17 +662,30 @@ async function importProgress(e){
       if(!plan.days[d]||!Array.isArray(list)||list.some(n=>!Number.isInteger(n)||n<0||n>=plan.days[d].length))throw Error();
     }
     for(const [d,list] of Object.entries(raw.progress))merged[d]=[...new Set([...(merged[d]||[]),...list])];
-    writeProgress(merged);updateProgress();feedback.textContent='Backup importado. As leituras concluídas foram reunidas sem apagar seu progresso atual.';
+    writeProgress(merged);
+    if(raw.highlights && typeof raw.highlights==='object' && !Array.isArray(raw.highlights)){
+      const mh = readHighlights();
+      for(const [k,list] of Object.entries(raw.highlights)){
+        if(Array.isArray(list)){
+          const clean = [...new Set([...(mh[k]||[]),...list.filter(n=>Number.isInteger(n)&&n>0)])].sort((a,b)=>a-b);
+          if(clean.length) mh[k]=clean;
+        }
+      }
+      writeHighlights(mh);
+    }
+    updateProgress();feedback.textContent='Backup importado. As leituras concluídas e destaques foram reunidos sem apagar seu progresso atual.';
   }catch{feedback.textContent='Arquivo inválido. Selecione um backup exportado por este aplicativo.';}
   e.target.value='';
 }
 function aboutPage(){
   const installed=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
   const importInput=make('input',{type:'file',accept:'.json,application/json',hidden:true,onChange:importProgress});
+  const hl = readHighlights();
+  const hlCount = Object.values(hl).reduce((sum, list) => sum + list.length, 0);
   return [
     make('article',{class:'card install-card'},make('h3',{},'Instale no celular'),installed?make('p',{},'O aplicativo já está aberto em modo instalado.'):make('div',{},installPrompt?make('button',{class:'btn install',type:'button',onClick:async()=>{const p=installPrompt;installPrompt=null;await p.prompt();await p.userChoice;render();}},'Instalar aplicativo'):null,make('p',{},'No Android, use a opção “Instalar app” ou “Adicionar à tela inicial” no menu do navegador. No iPhone, abra no Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.')),make('p',{class:'install-note'},'Depois do primeiro acesso completo, as leituras também ficam disponíveis sem conexão.')),
-    make('article',{class:'card'},make('h2',{},'Sobre o plano'),make('p',{},'Caminhemos juntos pela Palavra de Deus. Acompanhe três leituras de segunda a sábado ao longo de 2027. Use os domingos para o culto e, se necessário, para colocar as leituras em dia.'),make('ol',{},make('li',{},'Leia os textos previstos para cada dia.'),make('li',{},'Marque cada leitura concluída.'),make('li',{},'Ore, pedindo a Deus entendimento e obediência à sua Palavra.')),make('p',{class:'install-note'},'O leitor integrado usa a Biblica® Open Nova Bíblia Viva 2007™ (ONBV, CC BY-SA 4.0) como texto de apoio em linguagem dinâmica, com atalhos para NAA e ARA no Bíblia Online.')),
-    make('article',{class:'card'},make('h3',{},'Seu progresso'),make('p',{},'As marcações ficam guardadas neste navegador. Não há conta nem sincronização automática. Faça um backup antes de trocar de aparelho ou apagar os dados do site.'),make('div',{class:'actions'},make('button',{class:'btn',type:'button',onClick:exportProgress},'Exportar progresso'),make('button',{class:'btn secondary',type:'button',onClick:()=>importInput.click()},'Importar progresso')),importInput,make('p',{id:'backup-feedback',role:'status'})),
+    make('article',{class:'card'},make('h2',{},'Sobre o plano'),make('p',{},'Caminhemos juntos pela Palavra de Deus. Acompanhe três leituras de segunda a sábado ao longo de 2027. Use os domingos para o culto e, se necessário, para colocar as leituras em dia.'),make('ol',{},make('li',{},'Leia os textos previstos para cada dia.'),make('li',{},'Marque cada leitura concluída.'),make('li',{},'Ore, pedindo a Deus entendimento e obediência à sua Palavra.')),make('p',{class:'install-note'},'Toque em qualquer versículo no leitor para destacar, copiar ou compartilhar. O leitor usa a Biblica® Open Nova Bíblia Viva 2007™ (ONBV, CC BY-SA 4.0) como texto de apoio, com atalhos para NAA e ARA no Bíblia Online.')),
+    make('article',{class:'card'},make('h3',{},'Seu progresso'),make('p',{},'As marcações e destaques ficam guardados neste navegador. Não há conta nem sincronização automática. Faça um backup antes de trocar de aparelho ou apagar os dados do site.'),hlCount?make('p',{class:'install-note'},hlCount+(hlCount===1?' versículo destacado incluído':' versículos destacados incluídos')+' no backup.'):null,make('div',{class:'actions'},make('button',{class:'btn',type:'button',onClick:exportProgress},'Exportar progresso'),make('button',{class:'btn secondary',type:'button',onClick:()=>importInput.click()},'Importar progresso')),importInput,make('p',{id:'backup-feedback',role:'status'})),
     make('article',{class:'card'},make('h3',{},'Igreja Presbiteriana do Jardim América'),make('p',{},'Goiânia, Goiás'),make('a',{href:'https://ipjagyn.org.br/',class:'text-link'},'Visite o site da IPJA'))];
 }
 function render(){
