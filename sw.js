@@ -1,5 +1,5 @@
-const CACHE = 'ipja-leitura-2027-v4';
-const PATHS = ['./','./index.html','./manifest.webmanifest','./assets/fonts.css','./assets/app.css','./assets/app.js','./assets/crimson-pro.woff','./assets/ipja-sans.woff','./assets/icon-180.png','./assets/icon-192.png','./assets/icon-512.png','./assets/plan.json'];
+const CACHE = 'ipja-leitura-2027-v5';
+const PATHS = ['./','./index.html','./manifest.webmanifest','./assets/fonts.css?v=5','./assets/app.css?v=5','./assets/app.js?v=5','./assets/crimson-pro.woff','./assets/ipja-sans.woff','./assets/icon-180.png','./assets/icon-192.png','./assets/icon-512.png','./assets/plan.json'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(PATHS)).then(() => self.skipWaiting()));
 });

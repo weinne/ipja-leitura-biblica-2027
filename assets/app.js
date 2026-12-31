@@ -169,6 +169,6 @@ const checkDate=()=>{if(!document.hidden&&lastDate!==today()){lastDate=today();s
 document.addEventListener('visibilitychange',checkDate);setInterval(checkDate,30000);
 (async()=>{
   try{const response=await fetch('./assets/plan.json');if(!response.ok)throw Error();plan=await response.json();if(plan.year!==MAIN_YEAR||!plan.days)throw Error();dates=Object.keys(plan.days).sort();marked=readProgress();updateProgress();render();
-    if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+    if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).catch(()=>{});
   }catch{screen.replaceChildren(make('p',{class:'notice warning'},'Não foi possível carregar o plano. Confira a conexão e tente novamente.'),make('button',{class:'btn',type:'button',onClick:()=>location.reload()},'Recarregar'));}
 })();
