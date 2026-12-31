@@ -1,6 +1,7 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const KEY = 'ipja.leitura.2027';
+const FONT_KEY = 'ipja.leitura.fontSize';
 const MAIN_YEAR = 2027;
 const FIRST = MAIN_YEAR + '-01-01', LAST = MAIN_YEAR + '-12-31';
 const fmt = new Intl.DateTimeFormat('pt-BR', { day:'numeric', month:'long' });
@@ -25,7 +26,7 @@ const make = (tag, attrs = {}, ...children) => {
   node.append(...children.flat(Infinity).filter(x=>x!==null&&x!==undefined&&x!==false));
   return node;
 };
-let plan, dates=[], selectedMonth=null, installPrompt=null, marked={};
+let plan, dates=[], selectedMonth=null, installPrompt=null, marked={}, bibleIndex=null, bookCache=new Map(), closeReader=null;
 function readProgress() {
   try {
     const state=JSON.parse(localStorage.getItem(KEY)||'{}');
@@ -74,6 +75,112 @@ function weekStrip(d) {
     return make(inside?'a':'span',inside?{...attrs,href:dayHash(day)}:attrs,make('span',{},shortWeek[i]),make('strong',{},String(fromISO(day).getDate())));
   }));
 }
+function readFontSize() {
+  try { const n = Number(localStorage.getItem(FONT_KEY)); return Number.isFinite(n) && n >= 15 && n <= 26 ? n : 19; }
+  catch { return 19; }
+}
+function saveFontSize(n) {
+  try { localStorage.setItem(FONT_KEY, String(n)); } catch {}
+}
+async function getBibleIndex() {
+  if (bibleIndex) return bibleIndex;
+  const res = await fetch('./assets/bible/index.json');
+  if (!res.ok) throw Error('index');
+  bibleIndex = await res.json();
+  return bibleIndex;
+}
+async function getBibleBook(slug) {
+  if (bookCache.has(slug)) return bookCache.get(slug);
+  const res = await fetch('./assets/bible/' + slug + '.json');
+  if (!res.ok) throw Error('book');
+  const data = await res.json();
+  bookCache.set(slug, data);
+  return data;
+}
+async function openReader(date, index, reading, onToggle) {
+  if (closeReader) closeReader();
+  const prevOverflow = document.body.style.overflow;
+  let fontSize = readFontSize();
+  const body = make('div', {class:'reader-body'}, make('p', {class:'reader-loading'}, 'Carregando texto bíblico…'));
+  body.style.fontSize = fontSize + 'px';
+  const markBtn = make('button', {type:'button', class:'btn reader-mark'});
+  const syncMarkBtn = () => {
+    const isDone = (marked[date] || []).includes(index);
+    markBtn.textContent = isDone ? 'Leitura concluída ✓' : 'Marcar como lida';
+    markBtn.classList.toggle('done', isDone);
+  };
+  markBtn.addEventListener('click', () => {
+    const isDone = (marked[date] || []).includes(index);
+    setMark(date, index, !isDone);
+    if (onToggle) onToggle();
+    syncMarkBtn();
+  });
+  syncMarkBtn();
+  const cleanup = () => {
+    overlay.remove();
+    document.body.style.overflow = prevOverflow;
+    document.removeEventListener('keydown', onKey);
+    closeReader = null;
+  };
+  const onKey = e => { if (e.key === 'Escape') cleanup(); };
+  closeReader = cleanup;
+  const setFont = delta => {
+    fontSize = Math.max(15, Math.min(26, fontSize + delta));
+    body.style.fontSize = fontSize + 'px';
+    saveFontSize(fontSize);
+  };
+  const sublinks = make('div', {class:'reader-sub'}, make('span', {}, 'Tradução: Open Nova Bíblia Viva (ONBV)'));
+  const header = make('div', {class:'reader-head'},
+    make('div', {class:'reader-title'}, make('small', {}, reading.section), make('h3', {}, reading.reference)),
+    make('div', {class:'reader-controls'},
+      make('button', {type:'button', class:'reader-ctrl', 'aria-label':'Diminuir fonte', onClick:() => setFont(-2)}, 'A-'),
+      make('button', {type:'button', class:'reader-ctrl', 'aria-label':'Aumentar fonte', onClick:() => setFont(2)}, 'A+'),
+      make('button', {type:'button', class:'reader-ctrl reader-close', 'aria-label':'Fechar leitura', onClick:cleanup}, '×')
+    )
+  );
+  const footerBar = make('div', {class:'reader-foot'},
+    make('div', {class:'reader-actions'}, markBtn, make('button', {type:'button', class:'btn secondary', onClick:cleanup}, 'Fechar'))
+  );
+  const sheet = make('div', {class:'reader-sheet', role:'dialog', 'aria-modal':'true', 'aria-label':'Leitura de ' + reading.reference}, header, sublinks, body, footerBar);
+  const overlay = make('div', {class:'reader-overlay', onClick:e => { if (e.target === overlay) cleanup(); }}, sheet);
+  document.body.style.overflow = 'hidden';
+  document.body.append(overlay);
+  document.addEventListener('keydown', onKey);
+  try {
+    const idx = await getBibleIndex();
+    const first = reading.chapters[0];
+    const firstMeta = first && idx.books[first[0]];
+    if (firstMeta) {
+      sublinks.append(
+        make('span', {class:'reader-alt'},
+          'Abrir em: ',
+          make('a', {href:'https://www.bibliaonline.com.br/naa/' + firstMeta.bol + '/' + first[1], target:'_blank', rel:'noopener noreferrer', class:'text-link'}, 'NAA ↗'),
+          ' · ',
+          make('a', {href:'https://www.bibliaonline.com.br/ara/' + firstMeta.bol + '/' + first[1], target:'_blank', rel:'noopener noreferrer', class:'text-link'}, 'ARA ↗')
+        )
+      );
+    }
+    const sections = [];
+    for (const [bookName, chNum] of reading.chapters) {
+      const meta = idx.books[bookName];
+      if (!meta) throw Error('meta');
+      const data = await getBibleBook(meta.slug);
+      const verses = data.chapters[String(chNum)];
+      if (!verses) throw Error('chapter');
+      sections.push(make('section', {class:'reader-chapter'},
+        reading.chapters.length > 1 ? make('h4', {}, bookName + ' ' + chNum) : null,
+        verses.map((txt, vi) => make('p', {class:'verse'}, make('sup', {}, String(vi + 1)), ' ', txt))
+      ));
+    }
+    const credit = make('p', {class:'reader-credit'}, 'Texto de apoio: Biblica® Open Nova Bíblia Viva 2007™ — © Biblica, Inc. (CC BY-SA 4.0). Linguagem dinâmica para leitura diária; para estudo aprofundado, acompanhe também em sua Bíblia habitual (ex.: ARA ou NAA).');
+    body.replaceChildren(...sections, credit);
+    body.scrollTop = 0;
+  } catch {
+    body.replaceChildren(
+      make('p', {class:'notice warning'}, 'Não foi possível carregar o texto agora. Confira sua conexão e tente novamente.')
+    );
+  }
+}
 function renderDay(d) {
   const reading=dayReadings(d);
   const elements=[banner(fmt.format(fromISO(d)), (d===today()?'Hoje · ':'')+cap(weekday.format(fromISO(d))),d>FIRST?()=>go(dayHash(add(d,-1))):null,d<LAST?()=>go(dayHash(add(d,1))):null,['Dia anterior','Próximo dia']),weekStrip(d)];
@@ -84,10 +191,13 @@ function renderDay(d) {
     const checks=[];
     const labels=[];
     const list=make('ul',{class:'readings'},reading.map((r,i)=>{
-      const input=make('input',{type:'checkbox',checked:(marked[d]||[]).includes(i),'aria-label':'Marcar '+r.reference+' como lida',onChange:e=>{setMark(d,i,e.target.checked);refresh();}});
-      const label=make('label',{class:'reading'},make('span',{},make('small',{},r.section),make('strong',{},r.reference)),input);
-      checks.push(input);labels.push(label);
-      return make('li',{},label);
+      const inputId='chk-'+d+'-'+i;
+      const input=make('input',{id:inputId,type:'checkbox',checked:(marked[d]||[]).includes(i),'aria-label':'Marcar '+r.reference+' como lida',onChange:e=>{setMark(d,i,e.target.checked);refresh();}});
+      const label=make('label',{for:inputId,class:'reading-text'},make('span',{},make('small',{},r.section),make('strong',{},r.reference)));
+      const readBtn=make('button',{type:'button',class:'read-btn','aria-label':'Ler '+r.reference,onClick:()=>openReader(d,i,r,refresh)},'Ler');
+      const row=make('li',{class:'reading'},label,readBtn,input);
+      checks.push(input);labels.push(row);
+      return row;
     }));
     const allButton=make('button',{type:'button',class:'btn',onClick:()=>{const all=readProgress();all[d]=reading.map((_,i)=>i);writeProgress(all);updateProgress();refresh();}},'Marcar todas como lidas');
     const week=elements[1];
@@ -147,7 +257,7 @@ function aboutPage(){
   const importInput=make('input',{type:'file',accept:'.json,application/json',hidden:true,onChange:importProgress});
   return [
     make('article',{class:'card install-card'},make('h3',{},'Instale no celular'),installed?make('p',{},'O aplicativo já está aberto em modo instalado.'):make('div',{},installPrompt?make('button',{class:'btn install',type:'button',onClick:async()=>{const p=installPrompt;installPrompt=null;await p.prompt();await p.userChoice;render();}},'Instalar aplicativo'):null,make('p',{},'No Android, use a opção “Instalar app” ou “Adicionar à tela inicial” no menu do navegador. No iPhone, abra no Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.')),make('p',{class:'install-note'},'Depois do primeiro acesso completo, as leituras também ficam disponíveis sem conexão.')),
-    make('article',{class:'card'},make('h2',{},'Sobre o plano'),make('p',{},'Caminhemos juntos pela Palavra de Deus. Acompanhe três leituras de segunda a sábado ao longo de 2027. Use os domingos para o culto e, se necessário, para colocar as leituras em dia.'),make('ol',{},make('li',{},'Leia os textos previstos para cada dia.'),make('li',{},'Marque cada leitura concluída.'),make('li',{},'Ore, pedindo a Deus entendimento e obediência à sua Palavra.'))),
+    make('article',{class:'card'},make('h2',{},'Sobre o plano'),make('p',{},'Caminhemos juntos pela Palavra de Deus. Acompanhe três leituras de segunda a sábado ao longo de 2027. Use os domingos para o culto e, se necessário, para colocar as leituras em dia.'),make('ol',{},make('li',{},'Leia os textos previstos para cada dia.'),make('li',{},'Marque cada leitura concluída.'),make('li',{},'Ore, pedindo a Deus entendimento e obediência à sua Palavra.')),make('p',{class:'install-note'},'O leitor integrado usa a Biblica® Open Nova Bíblia Viva 2007™ (ONBV, CC BY-SA 4.0) como texto de apoio em linguagem dinâmica, com atalhos para NAA e ARA no Bíblia Online.')),
     make('article',{class:'card'},make('h3',{},'Seu progresso'),make('p',{},'As marcações ficam guardadas neste navegador. Não há conta nem sincronização automática. Faça um backup antes de trocar de aparelho ou apagar os dados do site.'),make('div',{class:'actions'},make('button',{class:'btn',type:'button',onClick:exportProgress},'Exportar progresso'),make('button',{class:'btn secondary',type:'button',onClick:()=>importInput.click()},'Importar progresso')),importInput,make('p',{id:'backup-feedback',role:'status'})),
     make('article',{class:'card'},make('h3',{},'Igreja Presbiteriana do Jardim América'),make('p',{},'Goiânia, Goiás'),make('a',{href:'https://ipjagyn.org.br/',class:'text-link'},'Visite o site da IPJA'))];
 }
@@ -162,7 +272,7 @@ function render(){
 }
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;if(plan&&location.hash==='#sobre')render();});
 window.addEventListener('appinstalled',()=>{installPrompt=null;if(plan&&location.hash==='#sobre')render();});
-window.addEventListener('hashchange',()=>{render();window.scrollTo({top:0,behavior:'instant'});});
+window.addEventListener('hashchange',()=>{if(closeReader)closeReader();render();window.scrollTo({top:0,behavior:'instant'});});
 window.addEventListener('storage',e=>{if(e.key===KEY||e.key===null){marked=readProgress();if(plan){updateProgress();render();}}});
 let lastDate=today();
 const checkDate=()=>{if(!document.hidden&&lastDate!==today()){lastDate=today();selectedMonth=null;render();}};
