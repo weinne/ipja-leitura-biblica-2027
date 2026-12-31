@@ -97,6 +97,36 @@ async function getBibleBook(slug) {
   bookCache.set(slug, data);
   return data;
 }
+function hasPtVoice() {
+  if (!canSpeak()) return false;
+  const voices = window.speechSynthesis.getVoices() || [];
+  return voices.some(v => (v.lang || '').toLowerCase().startsWith('pt'));
+}
+function canSpeak() {
+  return typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
+}
+function pickPtBrMaleVoice() {
+  if (!canSpeak()) return null;
+  const voices = window.speechSynthesis.getVoices() || [];
+  if (!voices.length) return null;
+  const maleNames = ['antonio','antônio','humberto','donato','fabio','fábio','julio','júlio','nicolau','valerio','valério','daniel','felipe','joaquim','ricardo','thiago','tiago','paulo','rafael','carlos','joao','joão','lucas','marcos','pedro','gabriel','bruno','andre','andré','eduardo','henrique','fernando','rodrigo','mateus','male','masculin'];
+  const femaleNames = ['francisca','thalita','maria','luciana','fernanda','vitoria','vitória','brenda','elza','giovanna','leila','leticia','letícia','manuela','raquel','yara','joana','camila','female','feminin'];
+  const score = v => {
+    const lang = (v.lang || '').toLowerCase();
+    if (!lang.startsWith('pt')) return -999;
+    const name = (v.name || '').toLowerCase();
+    let s = lang === 'pt-br' || lang.startsWith('pt_br') ? 40 : 15;
+    if (maleNames.some(k => name.includes(k))) s += 60;
+    if (femaleNames.some(k => name.includes(k))) s -= 40;
+    if (/natural|neural|online|enhanced|premium/.test(name)) s += 15;
+    if (v.localService) s += 5;
+    return s;
+  };
+  const pt = voices.filter(v => (v.lang || '').toLowerCase().startsWith('pt'));
+  if (!pt.length) return null;
+  pt.sort((a, b) => score(b) - score(a));
+  return pt[0];
+}
 async function openReader(date, index, reading, onToggle) {
   if (closeReader) closeReader();
   const prevOverflow = document.body.style.overflow;
@@ -116,10 +146,141 @@ async function openReader(date, index, reading, onToggle) {
     syncMarkBtn();
   });
   syncMarkBtn();
+
+  // Estado da narração (Web Speech API nativa, sem chave)
+  let queue = [];
+  let qIdx = 0;
+  let speakState = 'idle'; // 'idle' | 'playing' | 'paused'
+  let speakRate = 1;
+  let speakToken = 0;
+  let activeEl = null;
+  const clearHighlight = () => { if (activeEl) { activeEl.classList.remove('speaking'); activeEl = null; } };
+  const audioBar = make('div', {class:'reader-audio', hidden:true});
+  const listenBtn = canSpeak() ? make('button', {type:'button', class:'reader-ctrl reader-listen', 'aria-label':'Ouvir leitura', title:'Ouvir leitura', hidden:true, disabled:true}) : null;
+  const updateListenVisibility = () => {
+    if (!listenBtn) return;
+    listenBtn.hidden = !hasPtVoice();
+  };
+  updateListenVisibility();
+  if (canSpeak() && window.speechSynthesis.addEventListener) {
+    window.speechSynthesis.addEventListener('voiceschanged', updateListenVisibility);
+  }
+  const audioStatus = make('span', {class:'reader-audio-status', role:'status'});
+  const pauseBtn = make('button', {type:'button', class:'reader-audio-btn'}, 'Pausar');
+  const rateBtn = make('button', {type:'button', class:'reader-audio-btn', 'aria-label':'Velocidade da narração'}, '1×');
+  const stopBtn = make('button', {type:'button', class:'reader-audio-btn'}, 'Parar');
+  audioBar.append(pauseBtn, rateBtn, stopBtn, audioStatus);
+
+  const syncAudioUI = () => {
+    if (!listenBtn) return;
+    audioBar.hidden = speakState === 'idle';
+    listenBtn.classList.toggle('active', speakState !== 'idle');
+    listenBtn.setAttribute('aria-pressed', speakState !== 'idle' ? 'true' : 'false');
+    pauseBtn.textContent = speakState === 'paused' ? 'Retomar' : 'Pausar';
+    rateBtn.textContent = speakRate + '×';
+    if (speakState !== 'idle' && queue.length) {
+      const cur = queue[qIdx];
+      audioStatus.textContent = cur && cur.label ? cur.label : '';
+    } else {
+      audioStatus.textContent = '';
+    }
+  };
+  const stopSpeech = () => {
+    speakToken++;
+    speakState = 'idle';
+    qIdx = 0;
+    clearHighlight();
+    pauseBtn.hidden = false;
+    rateBtn.hidden = false;
+    stopBtn.textContent = 'Parar';
+    if (canSpeak()) { try { window.speechSynthesis.cancel(); } catch {} }
+    syncAudioUI();
+  };
+  const speakCurrent = () => {
+    if (!canSpeak() || qIdx >= queue.length) { stopSpeech(); return; }
+    const token = ++speakToken;
+    const item = queue[qIdx];
+    const utt = new SpeechSynthesisUtterance(item.text);
+    const voice = pickPtBrMaleVoice();
+    if (voice) { utt.voice = voice; utt.lang = voice.lang; }
+    else utt.lang = 'pt-BR';
+    utt.rate = speakRate * 0.96;
+    const startedAt = Date.now();
+    const failUnavailable = () => {
+      if (token !== speakToken || speakState !== 'playing') return;
+      speakToken++;
+      speakState = 'idle';
+      qIdx = 0;
+      clearHighlight();
+      try { window.speechSynthesis.cancel(); } catch {}
+      audioBar.hidden = false;
+      pauseBtn.hidden = true;
+      rateBtn.hidden = true;
+      stopBtn.textContent = 'Fechar';
+      audioStatus.textContent = 'Narração indisponível neste navegador.';
+      if (listenBtn) { listenBtn.classList.remove('active'); listenBtn.setAttribute('aria-pressed', 'false'); }
+    };
+    utt.onstart = () => {
+      if (token !== speakToken || speakState !== 'playing') return;
+      clearHighlight();
+      if (item.el) {
+        activeEl = item.el;
+        activeEl.classList.add('speaking');
+        try { activeEl.scrollIntoView({behavior:'smooth', block:'center'}); } catch {}
+      }
+    };
+    utt.onend = () => {
+      if (token !== speakToken || speakState !== 'playing') return;
+      if (Date.now() - startedAt < 120 && item.text.length > 10) {
+        failUnavailable();
+        return;
+      }
+      qIdx++;
+      if (qIdx < queue.length) speakCurrent();
+      else stopSpeech();
+    };
+    utt.onerror = failUnavailable;
+    pauseBtn.hidden = false;
+    rateBtn.hidden = false;
+    stopBtn.textContent = 'Parar';
+    try { window.speechSynthesis.cancel(); } catch {}
+    window.speechSynthesis.speak(utt);
+    syncAudioUI();
+  };
+  const startOrToggleSpeech = () => {
+    if (!queue.length) return;
+    if (speakState === 'idle') {
+      qIdx = 0;
+      speakState = 'playing';
+      speakCurrent();
+    } else if (speakState === 'playing') {
+      speakToken++;
+      speakState = 'paused';
+      try { window.speechSynthesis.cancel(); } catch {}
+      syncAudioUI();
+    } else {
+      speakState = 'playing';
+      speakCurrent();
+    }
+  };
+  if (listenBtn) listenBtn.addEventListener('click', startOrToggleSpeech);
+  pauseBtn.addEventListener('click', startOrToggleSpeech);
+  stopBtn.addEventListener('click', stopSpeech);
+  rateBtn.addEventListener('click', () => {
+    speakRate = speakRate === 1 ? 1.25 : speakRate === 1.25 ? 1.5 : 1;
+    if (speakState === 'playing') speakCurrent();
+    else syncAudioUI();
+  });
+
   const cleanup = () => {
+    stopSpeech();
+    if (canSpeak() && window.speechSynthesis.removeEventListener) {
+      window.speechSynthesis.removeEventListener('voiceschanged', updateListenVisibility);
+    }
     overlay.remove();
     document.body.style.overflow = prevOverflow;
     document.removeEventListener('keydown', onKey);
+    window.removeEventListener('pagehide', stopSpeech);
     closeReader = null;
   };
   const onKey = e => { if (e.key === 'Escape') cleanup(); };
@@ -133,6 +294,7 @@ async function openReader(date, index, reading, onToggle) {
   const header = make('div', {class:'reader-head'},
     make('div', {class:'reader-title'}, make('small', {}, reading.section), make('h3', {}, reading.reference)),
     make('div', {class:'reader-controls'},
+      listenBtn,
       make('button', {type:'button', class:'reader-ctrl', 'aria-label':'Diminuir fonte', onClick:() => setFont(-2)}, 'A-'),
       make('button', {type:'button', class:'reader-ctrl', 'aria-label':'Aumentar fonte', onClick:() => setFont(2)}, 'A+'),
       make('button', {type:'button', class:'reader-ctrl reader-close', 'aria-label':'Fechar leitura', onClick:cleanup}, '×')
@@ -141,11 +303,12 @@ async function openReader(date, index, reading, onToggle) {
   const footerBar = make('div', {class:'reader-foot'},
     make('div', {class:'reader-actions'}, markBtn, make('button', {type:'button', class:'btn secondary', onClick:cleanup}, 'Fechar'))
   );
-  const sheet = make('div', {class:'reader-sheet', role:'dialog', 'aria-modal':'true', 'aria-label':'Leitura de ' + reading.reference}, header, sublinks, body, footerBar);
+  const sheet = make('div', {class:'reader-sheet', role:'dialog', 'aria-modal':'true', 'aria-label':'Leitura de ' + reading.reference}, header, sublinks, audioBar, body, footerBar);
   const overlay = make('div', {class:'reader-overlay', onClick:e => { if (e.target === overlay) cleanup(); }}, sheet);
   document.body.style.overflow = 'hidden';
   document.body.append(overlay);
   document.addEventListener('keydown', onKey);
+  window.addEventListener('pagehide', stopSpeech);
   try {
     const idx = await getBibleIndex();
     const first = reading.chapters[0];
@@ -161,20 +324,26 @@ async function openReader(date, index, reading, onToggle) {
       );
     }
     const sections = [];
+    queue = [];
     for (const [bookName, chNum] of reading.chapters) {
       const meta = idx.books[bookName];
       if (!meta) throw Error('meta');
       const data = await getBibleBook(meta.slug);
       const verses = data.chapters[String(chNum)];
       if (!verses) throw Error('chapter');
-      sections.push(make('section', {class:'reader-chapter'},
-        reading.chapters.length > 1 ? make('h4', {}, bookName + ' ' + chNum) : null,
-        verses.map((txt, vi) => make('p', {class:'verse'}, make('sup', {}, String(vi + 1)), ' ', txt))
-      ));
+      const heading = reading.chapters.length > 1 ? make('h4', {}, bookName + ' ' + chNum) : null;
+      queue.push({el: heading, text: bookName + ', capítulo ' + chNum + '.', label: bookName + ' ' + chNum});
+      const vEls = verses.map((txt, vi) => {
+        const p = make('p', {class:'verse'}, make('sup', {}, String(vi + 1)), ' ', txt);
+        queue.push({el: p, text: txt, label: (reading.chapters.length > 1 ? chNum + ':' : 'v. ') + (vi + 1) + '/' + verses.length});
+        return p;
+      });
+      sections.push(make('section', {class:'reader-chapter'}, heading, vEls));
     }
     const credit = make('p', {class:'reader-credit'}, 'Texto de apoio: Biblica® Open Nova Bíblia Viva 2007™ — © Biblica, Inc. (CC BY-SA 4.0). Linguagem dinâmica para leitura diária; para estudo aprofundado, acompanhe também em sua Bíblia habitual (ex.: ARA ou NAA).');
     body.replaceChildren(...sections, credit);
     body.scrollTop = 0;
+    if (listenBtn) { listenBtn.disabled = false; updateListenVisibility(); }
   } catch {
     body.replaceChildren(
       make('p', {class:'notice warning'}, 'Não foi possível carregar o texto agora. Confira sua conexão e tente novamente.')
