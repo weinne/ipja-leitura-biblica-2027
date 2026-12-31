@@ -101,7 +101,12 @@ async function getBibleBook(slug) {
 function getPtVoices() {
   if (!canSpeak()) return [];
   const voices = window.speechSynthesis.getVoices() || [];
-  return voices.filter(v => (v.lang || '').toLowerCase().startsWith('pt'));
+  const pt = voices.filter(v => (v.lang || '').toLowerCase().startsWith('pt'));
+  const br = pt.filter(v => {
+    const l = (v.lang || '').toLowerCase();
+    return l === 'pt-br' || l.startsWith('pt_br') || l.startsWith('pt-br');
+  });
+  return br.length ? br : pt;
 }
 function hasPtVoice() {
   return getPtVoices().length > 0;
@@ -187,11 +192,11 @@ async function openReader(date, index, reading, onToggle) {
   const audioRow = make('div', {class:'reader-audio-row'});
   const listenBtn = canSpeak() ? make('button', {type:'button', class:'reader-ctrl reader-listen', 'aria-label':'Ouvir leitura', title:'Ouvir leitura', hidden:true, disabled:true}) : null;
   const audioStatus = make('span', {class:'reader-audio-status', role:'status'});
-  const pauseBtn = make('button', {type:'button', class:'reader-audio-btn'}, 'Pausar');
-  const rateBtn = make('button', {type:'button', class:'reader-audio-btn', 'aria-label':'Velocidade da narração'}, '1×');
-  const stopBtn = make('button', {type:'button', class:'reader-audio-btn'}, 'Parar');
+  const pauseBtn = make('button', {type:'button', class:'reader-audio-btn reader-audio-icon reader-btn-pause', 'aria-label':'Pausar narração', title:'Pausar'});
+  const rateBtn = make('button', {type:'button', class:'reader-audio-btn reader-audio-rate', 'aria-label':'Velocidade da narração', title:'Velocidade'}, '1×');
+  const stopBtn = make('button', {type:'button', class:'reader-audio-btn reader-audio-icon reader-btn-stop', 'aria-label':'Parar narração', title:'Parar'});
   const voiceSelect = make('select', {class:'reader-voice', 'aria-label':'Voz da narração', hidden:true});
-  audioRow.append(pauseBtn, rateBtn, stopBtn, audioStatus);
+  audioRow.append(pauseBtn, stopBtn, rateBtn, audioStatus);
   audioBar.append(audioRow, voiceSelect);
 
   const populateVoices = () => {
@@ -219,12 +224,18 @@ async function openReader(date, index, reading, onToggle) {
 
   const syncAudioUI = () => {
     if (!listenBtn) return;
-    audioBar.hidden = speakState === 'idle';
-    listenBtn.classList.toggle('active', speakState !== 'idle');
-    listenBtn.setAttribute('aria-pressed', speakState !== 'idle' ? 'true' : 'false');
-    pauseBtn.textContent = speakState === 'paused' ? 'Retomar' : 'Pausar';
+    const active = speakState !== 'idle';
+    const paused = speakState === 'paused';
+    audioBar.hidden = !active;
+    listenBtn.classList.toggle('active', active);
+    listenBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    listenBtn.setAttribute('aria-label', active ? 'Parar narração' : 'Ouvir leitura');
+    listenBtn.setAttribute('title', active ? 'Parar narração' : 'Ouvir leitura');
+    pauseBtn.classList.toggle('is-paused', paused);
+    pauseBtn.setAttribute('aria-label', paused ? 'Retomar narração' : 'Pausar narração');
+    pauseBtn.setAttribute('title', paused ? 'Retomar' : 'Pausar');
     rateBtn.textContent = speakRate + '×';
-    if (speakState !== 'idle' && queue.length) {
+    if (active && queue.length) {
       const cur = queue[qIdx];
       audioStatus.textContent = cur && cur.label ? cur.label : '';
     } else {
@@ -239,7 +250,10 @@ async function openReader(date, index, reading, onToggle) {
     pauseBtn.hidden = false;
     rateBtn.hidden = false;
     populateVoices();
-    stopBtn.textContent = 'Parar';
+    stopBtn.classList.remove('is-dismiss');
+    stopBtn.textContent = '';
+    stopBtn.setAttribute('aria-label', 'Parar narração');
+    stopBtn.setAttribute('title', 'Parar');
     if (canSpeak()) { try { window.speechSynthesis.cancel(); } catch {} }
     syncAudioUI();
   };
@@ -264,9 +278,17 @@ async function openReader(date, index, reading, onToggle) {
       pauseBtn.hidden = true;
       rateBtn.hidden = true;
       voiceSelect.hidden = true;
+      stopBtn.classList.add('is-dismiss');
       stopBtn.textContent = 'Fechar';
+      stopBtn.setAttribute('aria-label', 'Fechar aviso');
+      stopBtn.setAttribute('title', 'Fechar');
       audioStatus.textContent = 'Narração indisponível neste navegador.';
-      if (listenBtn) { listenBtn.classList.remove('active'); listenBtn.setAttribute('aria-pressed', 'false'); }
+      if (listenBtn) {
+        listenBtn.classList.remove('active');
+        listenBtn.setAttribute('aria-pressed', 'false');
+        listenBtn.setAttribute('aria-label', 'Ouvir leitura');
+        listenBtn.setAttribute('title', 'Ouvir leitura');
+      }
     };
     utt.onstart = () => {
       if (token !== speakToken || speakState !== 'playing') return;
@@ -291,7 +313,10 @@ async function openReader(date, index, reading, onToggle) {
     pauseBtn.hidden = false;
     rateBtn.hidden = false;
     populateVoices();
-    stopBtn.textContent = 'Parar';
+    stopBtn.classList.remove('is-dismiss');
+    stopBtn.textContent = '';
+    stopBtn.setAttribute('aria-label', 'Parar narração');
+    stopBtn.setAttribute('title', 'Parar');
     try { window.speechSynthesis.cancel(); } catch {}
     window.speechSynthesis.speak(utt);
     syncAudioUI();
@@ -312,7 +337,10 @@ async function openReader(date, index, reading, onToggle) {
       speakCurrent();
     }
   };
-  if (listenBtn) listenBtn.addEventListener('click', startOrToggleSpeech);
+  if (listenBtn) listenBtn.addEventListener('click', () => {
+    if (speakState === 'idle') startOrToggleSpeech();
+    else stopSpeech();
+  });
   pauseBtn.addEventListener('click', startOrToggleSpeech);
   stopBtn.addEventListener('click', stopSpeech);
   rateBtn.addEventListener('click', () => {
