@@ -17,22 +17,52 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="shell brandbar"><a href="https://ipjagyn.org.br/" class="brand" aria-label="Site da Igreja Presbiteriana do Jardim América"><img src="./assets/icon-192.png" alt="" width="48" height="48"><span>Igreja Presbiteriana<br>do Jardim América</span></a><a class="church-link" href="https://ipjagyn.org.br/">Site da igreja ↗</a></div>
+  <div class="shell app-header">
+    <div class="brand-row">
+      <a href="#hoje" class="brand-logo" aria-label="Leitura Bíblica 2027 — Início">
+        <img src="./assets/icon-192.png" alt="Logo IPJA" width="48" height="48">
+      </a>
+      <div class="brand-title">
+        <p class="eyebrow">Leitura bíblica · 2027</p>
+        <h1>A Bíblia toda em um ano.</h1>
+      </div>
+    </div>
+    <div class="progress-bar-wrap" aria-label="Progresso anual">
+      <progress id="annual-progress" value="0" max="100"></progress>
+      <div class="progress-meta">
+        <p id="progress-label">Carregando o plano…</p>
+        <strong id="percent">0%</strong>
+      </div>
+    </div>
+  </div>
 </header>
 <main class="shell">
-  <section class="intro">
-    <div><p class="eyebrow">Leitura bíblica · 2027</p><h1>A Bíblia toda em um ano.</h1><p class="intro-copy">Caminhemos juntos pela Palavra de Deus.</p></div>
-    <div class="progress-card" aria-label="Progresso anual"><div class="progress-head"><span>Seu progresso</span><strong id="percent">0%</strong></div><progress id="annual-progress" value="0" max="100"></progress><p id="progress-label">Carregando o plano…</p></div>
-  </section>
   <p id="storage-warning" class="notice warning" role="alert" hidden>Não foi possível salvar o progresso neste aparelho. Verifique as configurações de armazenamento do navegador.</p>
-  <nav class="tabs" aria-label="Navegação">
-    <a href="#hoje" data-page="hoje">Hoje</a>
-    <a href="#plano" data-page="plano">Plano anual</a>
-    <a href="#sobre" data-page="sobre">Sobre</a>
-  </nav>
   <section id="screen" aria-live="polite" tabindex="-1"><p class="notice">Carregando o plano de leitura…</p></section>
   <noscript><p class="notice">Ative o JavaScript para acompanhar suas leituras.</p></noscript>
   <footer class="foot"><span>IPJA · Goiânia</span><a href="https://ipjagyn.org.br/">ipjagyn.org.br</a></footer>
 </main>
+<nav class="tabs" aria-label="Navegação">
+  <div class="tabs-inner">
+    <a href="#hoje" data-page="hoje">
+      <span class="tab-pill" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H10a2 2 0 0 1 2 2v14a2 2 0 0 0-2-2H4.5A2.5 2.5 0 0 1 2 14.5z"/><path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H14a2 2 0 0 0-2 2v14a2 2 0 0 1 2-2h5.5a2.5 2.5 0 0 0 2.5-2.5z"/></svg>
+      </span>
+      <span>Hoje</span>
+    </a>
+    <a href="#plano" data-page="plano" aria-label="Plano anual">
+      <span class="tab-pill" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+      </span>
+      <span>Plano</span>
+    </a>
+    <a href="#sobre" data-page="sobre">
+      <span class="tab-pill" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+      </span>
+      <span>Sobre</span>
+    </a>
+  </div>
+</nav>
 </body>
 </html>
