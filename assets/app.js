@@ -48,16 +48,82 @@ const pending = () => dates.filter(d=>d<today()&&!complete(d));
 function updateProgress() {
   const total=dates.reduce((n,d)=>n+dayReadings(d).length,0);
   const done=dates.reduce((n,d)=>n+count(d),0);
+  const doneDays=dates.filter(complete).length;
   const pct=total?Math.floor(done/total*100):0;
   $('#percent').textContent=pct+'%';
   $('#annual-progress').value=pct;
-  $('#progress-label').textContent=done+' de '+total+' leituras • '+dates.filter(complete).length+' dias concluídos';
+  $('#progress-label').textContent=done+' de '+total+' leituras • '+doneDays+(doneDays===1?' dia concluído':' dias concluídos');
+}
+const CHEER_MESSAGES = [
+  'Continue firme! Cada passo na Palavra fortalece a caminhada.',
+  'Que o Senhor faça frutificar no seu coração a leitura de hoje.',
+  'Constância vale mais que pressa. Continue assim!',
+  'Um dia de cada vez pelas Escrituras. Glória a Deus!',
+  '“Lâmpada para os meus pés é a tua palavra.” Siga firme!',
+  'Bom trabalho hoje! Que a Palavra acompanhe o seu dia.',
+  'Pequenos passos diários constroem um ano transformador.'
+];
+function readingStreak(upToDate) {
+  const idx = dates.indexOf(upToDate);
+  if (idx < 0 || !complete(upToDate)) return 0;
+  let streak = 0;
+  for (let i = idx; i >= 0; i--) {
+    if (complete(dates[i])) streak++;
+    else break;
+  }
+  return streak;
+}
+let closeCheer = null;
+function showDayComplete(date) {
+  if (!document.body || typeof document.body.append !== 'function') return;
+  if (closeCheer) closeCheer();
+  const prevOverflow = document.body.style.overflow;
+  const doneDays = dates.filter(complete).length;
+  const totalDays = dates.length;
+  const streak = readingStreak(date);
+  const dayIdx = Math.max(0, dates.indexOf(date));
+  const msg = doneDays === totalDays
+    ? 'Parabéns! Você concluiu todo o plano bíblico de 2027. Ao Senhor seja a glória!'
+    : CHEER_MESSAGES[dayIdx % CHEER_MESSAGES.length];
+  const dateLabel = cap(weekday.format(fromISO(date))) + ', ' + fmt.format(fromISO(date));
+  const cleanup = () => {
+    overlay.remove();
+    document.body.style.overflow = prevOverflow;
+    document.removeEventListener('keydown', onKey);
+    closeCheer = null;
+  };
+  const onKey = e => { if (e.key === 'Escape') cleanup(); };
+  closeCheer = cleanup;
+  const stats = make('div', {class:'cheer-stats'},
+    streak > 0 ? make('div', {class:'cheer-stat'},
+      make('strong', {}, String(streak)),
+      make('span', {}, streak === 1 ? 'dia seguido' : 'dias seguidos')
+    ) : null,
+    make('div', {class:'cheer-stat'},
+      make('strong', {}, doneDays + '/' + totalDays),
+      make('span', {}, doneDays === 1 ? 'dia no ano' : 'dias no ano')
+    )
+  );
+  const card = make('div', {class:'cheer-card', role:'dialog', 'aria-modal':'true', 'aria-label':'Dia concluído'},
+    make('div', {class:'cheer-badge', 'aria-hidden':'true'}),
+    make('p', {class:'cheer-date'}, dateLabel),
+    make('h3', {}, doneDays === totalDays ? 'Plano concluído!' : 'Dia concluído!'),
+    make('p', {class:'cheer-msg'}, msg),
+    stats,
+    make('button', {type:'button', class:'btn cheer-btn', onClick:cleanup}, 'Continuar')
+  );
+  const overlay = make('div', {class:'cheer-overlay', onClick:e => { if (e.target === overlay) cleanup(); }}, card);
+  document.body.style.overflow = 'hidden';
+  document.body.append(overlay);
+  document.addEventListener('keydown', onKey);
 }
 function setMark(date,index,checked) {
+  const wasComplete = complete(date);
   const all=readProgress(), set=new Set(all[date]||[]);
   checked?set.add(index):set.delete(index);
   if(set.size)all[date]=[...set];else delete all[date];
   writeProgress(all); updateProgress();
+  return !wasComplete && complete(date);
 }
 function go(hash) { if(location.hash===hash)render();else location.hash=hash; }
 const dayHash = d => '#dia/'+d;
@@ -230,17 +296,36 @@ async function openReader(date, index, reading, onToggle) {
   let fontSize = readFontSize();
   const body = make('div', {class:'reader-body'}, make('p', {class:'reader-loading'}, 'Carregando texto bíblico…'));
   body.style.fontSize = fontSize + 'px';
+  const dayList = dayReadings(date);
+  const hasPrev = index > 0 && Boolean(dayList[index - 1]);
+  const hasNext = index < dayList.length - 1 && Boolean(dayList[index + 1]);
+  const isLast = index === dayList.length - 1 && dayList.length > 0;
   const markBtn = make('button', {type:'button', class:'btn reader-mark'});
   const syncMarkBtn = () => {
     const isDone = (marked[date] || []).includes(index);
-    markBtn.textContent = isDone ? 'Leitura concluída ✓' : 'Marcar como lida';
+    if (isLast) {
+      markBtn.textContent = isDone ? 'Concluída · Fechar' : 'Concluir e fechar';
+    } else {
+      markBtn.textContent = isDone ? 'Leitura concluída ✓' : 'Marcar como lida';
+    }
     markBtn.classList.toggle('done', isDone);
   };
   markBtn.addEventListener('click', () => {
     const isDone = (marked[date] || []).includes(index);
-    setMark(date, index, !isDone);
+    if (isLast) {
+      let justFinished = false;
+      if (!isDone) {
+        justFinished = setMark(date, index, true);
+        if (onToggle) onToggle();
+      }
+      cleanup();
+      if (justFinished) showDayComplete(date);
+      return;
+    }
+    const justFinished = setMark(date, index, !isDone);
     if (onToggle) onToggle();
     syncMarkBtn();
+    if (justFinished) { cleanup(); showDayComplete(date); }
   });
   syncMarkBtn();
 
@@ -525,8 +610,34 @@ async function openReader(date, index, reading, onToggle) {
     catch (err) { if (err && err.name === 'AbortError') return; }
   });
 
+  const prevBtn = make('button', {
+    type: 'button',
+    class: 'btn secondary reader-nav-btn reader-nav-prev',
+    'aria-label': hasPrev ? 'Leitura anterior: ' + dayList[index - 1].reference : 'Leitura anterior',
+    title: hasPrev ? 'Leitura anterior: ' + dayList[index - 1].reference : 'Leitura anterior',
+    disabled: !hasPrev,
+    onClick: () => { if (hasPrev) openReader(date, index - 1, dayList[index - 1], onToggle); }
+  });
+  const nextBtn = make('button', {
+    type: 'button',
+    class: 'btn secondary reader-nav-btn reader-nav-next',
+    'aria-label': hasNext ? 'Concluir e ir para ' + dayList[index + 1].reference : 'Próxima leitura',
+    title: hasNext ? 'Concluir e ir para ' + dayList[index + 1].reference : 'Próxima leitura',
+    disabled: !hasNext,
+    onClick: () => {
+      if (!hasNext) return;
+      let justFinished = false;
+      if (!(marked[date] || []).includes(index)) {
+        justFinished = setMark(date, index, true);
+        if (onToggle) onToggle();
+      }
+      if (justFinished) { cleanup(); showDayComplete(date); return; }
+      openReader(date, index + 1, dayList[index + 1], onToggle);
+    }
+  });
+
   const footerBar = make('div', {class:'reader-foot'},
-    make('div', {class:'reader-actions'}, markBtn, make('button', {type:'button', class:'btn secondary', onClick:cleanup}, 'Fechar'))
+    make('div', {class:'reader-actions'}, prevBtn, markBtn, nextBtn)
   );
   const sheet = make('div', {class:'reader-sheet', role:'dialog', 'aria-modal':'true', 'aria-label':'Leitura de ' + reading.reference}, header, sublinks, audioBar, body, selBar, footerBar);
   const overlay = make('div', {class:'reader-overlay', onClick:e => { if (e.target === overlay) cleanup(); }}, sheet);
@@ -603,14 +714,14 @@ function renderDay(d) {
     const labels=[];
     const list=make('ul',{class:'readings'},reading.map((r,i)=>{
       const inputId='chk-'+d+'-'+i;
-      const input=make('input',{id:inputId,type:'checkbox',checked:(marked[d]||[]).includes(i),'aria-label':'Marcar '+r.reference+' como lida',onChange:e=>{setMark(d,i,e.target.checked);refresh();}});
+      const input=make('input',{id:inputId,type:'checkbox',checked:(marked[d]||[]).includes(i),'aria-label':'Marcar '+r.reference+' como lida',onChange:e=>{const justFinished=setMark(d,i,e.target.checked);refresh();if(justFinished)showDayComplete(d);}});
       const label=make('label',{for:inputId,class:'reading-text'},make('span',{},make('small',{},r.section),make('strong',{},r.reference)));
       const readBtn=make('button',{type:'button',class:'read-btn','aria-label':'Ler '+r.reference,onClick:()=>openReader(d,i,r,refresh)},'Ler');
       const row=make('li',{class:'reading'},label,readBtn,input);
       checks.push(input);labels.push(row);
       return row;
     }));
-    const allButton=make('button',{type:'button',class:'btn',onClick:()=>{const all=readProgress();all[d]=reading.map((_,i)=>i);writeProgress(all);updateProgress();refresh();}},'Marcar todas como lidas');
+    const allButton=make('button',{type:'button',class:'btn',onClick:()=>{const wasComplete=complete(d);const all=readProgress();all[d]=reading.map((_,i)=>i);writeProgress(all);updateProgress();refresh();if(!wasComplete&&complete(d))showDayComplete(d);}},'Marcar todas como lidas');
     const week=elements[1];
     const refresh=()=>{
       const n=count(d);
