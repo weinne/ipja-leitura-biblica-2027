@@ -26,4 +26,4 @@ Acesse <http://localhost:8080>. HTTPS (ou localhost) é necessário para o Servi
 
 ## Fontes
 
-Crimson Pro e Source Sans 3, sob SIL Open Font License, incluídas em `assets/fonts.css`; os arquivos de licença são `crimson-OFL.txt` e `source-OFL.txt`. A fonte Source Sans 3 foi reduzida ao conjunto latino e renomeada internamente para IPJA Sans.
+Crimson Pro e Source Sans 3, sob SIL Open Font License, incluídas localmente em `assets/`; os arquivos de licença são `crimson-OFL.txt` e `source-OFL.txt`. A fonte Source Sans 3 foi reduzida ao conjunto latino e renomeada internamente para IPJA Sans.

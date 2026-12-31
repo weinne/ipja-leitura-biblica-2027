@@ -1,0 +1,174 @@
+'use strict';
+const $ = s => document.querySelector(s);
+const KEY = 'ipja.leitura.2027';
+const MAIN_YEAR = 2027;
+const FIRST = MAIN_YEAR + '-01-01', LAST = MAIN_YEAR + '-12-31';
+const fmt = new Intl.DateTimeFormat('pt-BR', { day:'numeric', month:'long' });
+const weekday = new Intl.DateTimeFormat('pt-BR', {weekday:'long'});
+const monthName = new Intl.DateTimeFormat('pt-BR', {month:'long'});
+const shortWeek = ['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'];
+const screen = $('#screen');
+const fromISO = s => new Date(Number(s.slice(0,4)), Number(s.slice(5,7))-1, Number(s.slice(8,10)), 12);
+const iso = d => [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+const today = () => iso(new Date());
+const add = (s,n) => {const d=fromISO(s); d.setDate(d.getDate()+n); return iso(d);};
+const clamp = d => d<FIRST?FIRST:d>LAST?LAST:d;
+const cap = s => s.charAt(0).toUpperCase()+s.slice(1);
+const make = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for(const [k,v] of Object.entries(attrs)) {
+    if(k==='class') node.className=v;
+    else if(k.startsWith('on')) node.addEventListener(k.slice(2).toLowerCase(),v);
+    else if(k==='checked' || k==='disabled' || k==='hidden') node[k]=v;
+    else if(v!=null) node.setAttribute(k,v);
+  }
+  node.append(...children.flat(Infinity).filter(x=>x!==null&&x!==undefined&&x!==false));
+  return node;
+};
+let plan, dates=[], selectedMonth=null, installPrompt=null, marked={};
+function readProgress() {
+  try {
+    const state=JSON.parse(localStorage.getItem(KEY)||'{}');
+    if(!state || typeof state!=='object' || Array.isArray(state)) return {};
+    return Object.fromEntries(Object.entries(state).filter(([d,v])=>/^2027-\d\d-\d\d$/.test(d)&&Array.isArray(v)).map(([d,v])=>[d,[...new Set(v.filter(i=>Number.isInteger(i)&&i>=0&&i<3))]]));
+  } catch { $('#storage-warning').hidden=false; return marked; }
+}
+function writeProgress(value) {
+  marked=value;
+  try { localStorage.setItem(KEY,JSON.stringify(marked)); $('#storage-warning').hidden=true; }
+  catch { $('#storage-warning').hidden=false; }
+}
+const dayReadings = d => plan.days[d] || [];
+const count = d => dayReadings(d).filter((_,i)=>(marked[d]||[]).includes(i)).length;
+const complete = d => dayReadings(d).length>0 && count(d)===dayReadings(d).length;
+const pending = () => dates.filter(d=>d<today()&&!complete(d));
+function updateProgress() {
+  const total=dates.reduce((n,d)=>n+dayReadings(d).length,0);
+  const done=dates.reduce((n,d)=>n+count(d),0);
+  const pct=total?Math.floor(done/total*100):0;
+  $('#percent').textContent=pct+'%';
+  $('#annual-progress').value=pct;
+  $('#progress-label').textContent=done+' de '+total+' leituras • '+dates.filter(complete).length+' dias concluídos';
+}
+function setMark(date,index,checked) {
+  const all=readProgress(), set=new Set(all[date]||[]);
+  checked?set.add(index):set.delete(index);
+  if(set.size)all[date]=[...set];else delete all[date];
+  writeProgress(all); updateProgress();
+}
+function go(hash) { if(location.hash===hash)render();else location.hash=hash; }
+const dayHash = d => '#dia/'+d;
+function banner(title,sub,prev,next,labels) {
+  return make('header',{class:'date-banner'},
+    make('button',{type:'button',class:'arrow','aria-label':labels[0],disabled:!prev,onClick:prev||(()=>{})},'‹'),
+    make('div',{},make('small',{},sub),make('h2',{},title)),
+    make('button',{type:'button',class:'arrow','aria-label':labels[1],disabled:!next,onClick:next||(()=>{})},'›'));
+}
+function weekStrip(d) {
+  const start=add(d,-fromISO(d).getDay());
+  return make('div',{class:'week','aria-label':'Dias da semana'},Array.from({length:7},(_,i)=>{
+    const day=add(start,i);
+    const inside=day>=FIRST&&day<=LAST;
+    const classes=['day-pill',day===d?'selected':'',day===today()?'today':'',complete(day)?'complete':'',!dayReadings(day).length?'free':''].join(' ');
+    const attrs={class:classes,'aria-label':shortWeek[i]+', '+fmt.format(fromISO(day))+(complete(day)?', concluído':''),'aria-current':day===d?'date':null};
+    return make(inside?'a':'span',inside?{...attrs,href:dayHash(day)}:attrs,make('span',{},shortWeek[i]),make('strong',{},String(fromISO(day).getDate())));
+  }));
+}
+function renderDay(d) {
+  const reading=dayReadings(d);
+  const elements=[banner(fmt.format(fromISO(d)), (d===today()?'Hoje · ':'')+cap(weekday.format(fromISO(d))),d>FIRST?()=>go(dayHash(add(d,-1))):null,d<LAST?()=>go(dayHash(add(d,1))):null,['Dia anterior','Próximo dia']),weekStrip(d)];
+  if(today()<FIRST)elements.push(make('p',{class:'notice'},'O plano começa em 1º de janeiro de 2027. Você já pode consultar todas as leituras.'));
+  if(today()>LAST)elements.push(make('p',{class:'notice'},'O plano de 2027 terminou, mas você ainda pode concluir as leituras pendentes.'));
+  if(reading.length) {
+    const status=make('span',{class:'day-status',role:'status'});
+    const checks=[];
+    const labels=[];
+    const list=make('ul',{class:'readings'},reading.map((r,i)=>{
+      const input=make('input',{type:'checkbox',checked:(marked[d]||[]).includes(i),'aria-label':'Marcar '+r.reference+' como lida',onChange:e=>{setMark(d,i,e.target.checked);refresh();}});
+      const label=make('label',{class:'reading'},make('span',{},make('small',{},r.section),make('strong',{},r.reference)),input);
+      checks.push(input);labels.push(label);
+      return make('li',{},label);
+    }));
+    const allButton=make('button',{type:'button',class:'btn',onClick:()=>{const all=readProgress();all[d]=reading.map((_,i)=>i);writeProgress(all);updateProgress();refresh();}},'Marcar todas como lidas');
+    const week=elements[1];
+    const refresh=()=>{
+      const n=count(d);
+      checks.forEach((input,i)=>{input.checked=(marked[d]||[]).includes(i);labels[i].classList.toggle('checked',input.checked);});
+      status.textContent=n===reading.length?'Dia concluído ✓':n+' de '+reading.length+' leituras';
+      allButton.hidden=n===reading.length;
+      const newWeek=weekStrip(d);week.replaceChildren(...Array.from(newWeek.children));
+      const old=$('#pending-notice');if(old)old.replaceWith(pendingNotice());
+    };
+    elements.push(make('div',{class:'section-head'},make('h3',{},'Leituras do dia'),status),list,make('div',{class:'actions'},allButton));
+    refresh();
+  } else {
+    elements.push(make('article',{class:'card'},make('h2',{},'Domingo, dia do Senhor'),make('p',{},'Não há leituras programadas para hoje. Aproveite o dia para adorar a Deus com sua igreja e, se precisar, retomar as leituras anteriores.')));
+  }
+  if(d!==clamp(today()))elements.push(make('div',{class:'actions'},make('a',{href:'#hoje',class:'btn secondary'},'Voltar para hoje')));
+  elements.push(pendingNotice());return elements;
+}
+function pendingNotice(){
+  const p=pending();
+  return make('aside',{id:'pending-notice',class:'notice',hidden:!p.length},p.length?make('strong',{},p.length+(p.length===1?' dia pendente':' dias pendentes')+'. '):'',p.length?make('a',{href:dayHash(p[0])},'Retomar de onde parei'):null);
+}
+function monthPage() {
+  const m=selectedMonth??fromISO(clamp(today())).getMonth(); selectedMonth=m;
+  const first=new Date(MAIN_YEAR,m,1,12),last=new Date(MAIN_YEAR,m+1,0,12);
+  const monthDays=dates.filter(d=>fromISO(d).getMonth()===m);
+  const buttons=Array.from({length:last.getDate()},(_,i)=>{
+    const day=iso(new Date(MAIN_YEAR,m,i+1,12)),n=count(day),r=dayReadings(day).length;
+    const cls=['calendar-day',!r?'free':complete(day)?'complete':n?'partial':day<today()?'overdue':'',day===today()?'today':''].join(' ');
+    return make('a',{class:cls,href:dayHash(day),'aria-label':fmt.format(fromISO(day))+': '+(r?n+' de '+r+' leituras':'sem leituras')},String(i+1),make('small',{},r?n+'/'+r:'—'));
+  });
+  return [banner(cap(monthName.format(first)),monthDays.filter(complete).length+' de '+monthDays.length+' dias lidos',m>0?()=>{selectedMonth--;render();}:null,m<11?()=>{selectedMonth++;render();}:null,['Mês anterior','Próximo mês']),
+    make('div',{class:'calendar'},shortWeek.map(w=>make('span',{class:'calendar-weekday'},w)),Array.from({length:first.getDay()},()=>make('span',{'aria-hidden':'true'})),buttons),
+    make('ul',{class:'legend'},make('li',{},make('i',{class:'l-complete'}),'Concluído'),make('li',{},make('i',{class:'l-partial'}),'Parcial'),make('li',{},make('i',{class:'l-overdue'}),'Pendente')),
+    pendingNotice()];
+}
+function exportProgress(){
+  const file=new Blob([JSON.stringify({version:1,year:MAIN_YEAR,progress:readProgress()},null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(file);const a=make('a',{href:url,download:'leitura-ipja-2027-backup.json'});document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+async function importProgress(e){
+  const file=e.target.files?.[0]; if(!file) return;
+  const feedback=$('#backup-feedback');
+  try{
+    const raw=JSON.parse(await file.text());if(raw.year!==MAIN_YEAR||raw.version!==1||!raw.progress||Array.isArray(raw.progress)||typeof raw.progress!=='object')throw Error();
+    const merged=readProgress();for(const [d,list] of Object.entries(raw.progress)){
+      if(!plan.days[d]||!Array.isArray(list)||list.some(n=>!Number.isInteger(n)||n<0||n>=plan.days[d].length))throw Error();
+    }
+    for(const [d,list] of Object.entries(raw.progress))merged[d]=[...new Set([...(merged[d]||[]),...list])];
+    writeProgress(merged);updateProgress();feedback.textContent='Backup importado. As leituras concluídas foram reunidas sem apagar seu progresso atual.';
+  }catch{feedback.textContent='Arquivo inválido. Selecione um backup exportado por este aplicativo.';}
+  e.target.value='';
+}
+function aboutPage(){
+  const installed=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+  const importInput=make('input',{type:'file',accept:'.json,application/json',hidden:true,onChange:importProgress});
+  return [
+    make('article',{class:'card'},make('h2',{},'Sobre o plano'),make('p',{},'Acompanhe três leituras de segunda a sábado ao longo de 2027. Use os domingos para o culto e, se necessário, para colocar as leituras em dia.'),make('ol',{},make('li',{},'Leia os textos previstos para cada dia.'),make('li',{},'Marque cada leitura concluída.'),make('li',{},'Ore, pedindo a Deus entendimento e obediência à sua Palavra.'))),
+    make('article',{class:'card'},make('h3',{},'Instale no celular'),installed?make('p',{},'O aplicativo já está aberto em modo instalado.'):make('div',{},make('p',{},'No Android, use a opção “Instalar app” ou “Adicionar à tela inicial” no menu do navegador. No iPhone, abra no Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.'),installPrompt?make('button',{class:'btn',type:'button',onClick:async()=>{const p=installPrompt;installPrompt=null;await p.prompt();await p.userChoice;render();}},'Instalar aplicativo'):null),make('p',{},'Depois do primeiro acesso completo, as leituras também ficam disponíveis sem conexão.')),
+    make('article',{class:'card'},make('h3',{},'Seu progresso'),make('p',{},'As marcações ficam guardadas neste navegador. Não há conta nem sincronização automática. Faça um backup antes de trocar de aparelho ou apagar os dados do site.'),make('div',{class:'actions'},make('button',{class:'btn',type:'button',onClick:exportProgress},'Exportar progresso'),make('button',{class:'btn secondary',type:'button',onClick:()=>importInput.click()},'Importar progresso')),importInput,make('p',{id:'backup-feedback',role:'status'})),
+    make('article',{class:'card'},make('h3',{},'Igreja Presbiteriana do Jardim América'),make('p',{},'Goiânia, Goiás'),make('a',{href:'https://ipjagyn.org.br/',class:'text-link'},'Visite o site da IPJA'))];
+}
+function render(){
+  if(!plan)return;
+  const hash=location.hash.slice(1);
+  const section=hash==='plano'?'plano':hash==='sobre'?'sobre':'hoje';
+  const match=hash.match(/^dia\/(2027-\d{2}-\d{2})$/);
+  const date=match&&iso(fromISO(match[1]))===match[1]?clamp(match[1]):clamp(today());
+  document.querySelectorAll('.tabs a').forEach(a=>a.dataset.page===section?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
+  screen.replaceChildren(...(section==='plano'?monthPage():section==='sobre'?aboutPage():renderDay(date)));
+}
+window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;if(plan&&location.hash==='#sobre')render();});
+window.addEventListener('appinstalled',()=>{installPrompt=null;if(plan&&location.hash==='#sobre')render();});
+window.addEventListener('hashchange',()=>{render();window.scrollTo({top:0,behavior:'instant'});});
+window.addEventListener('storage',e=>{if(e.key===KEY||e.key===null){marked=readProgress();if(plan){updateProgress();render();}}});
+let lastDate=today();
+const checkDate=()=>{if(!document.hidden&&lastDate!==today()){lastDate=today();selectedMonth=null;render();}};
+document.addEventListener('visibilitychange',checkDate);setInterval(checkDate,30000);
+(async()=>{
+  try{const response=await fetch('./assets/plan.json');if(!response.ok)throw Error();plan=await response.json();if(plan.year!==MAIN_YEAR||!plan.days)throw Error();dates=Object.keys(plan.days).sort();marked=readProgress();updateProgress();render();
+    if('serviceWorker'in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+  }catch{screen.replaceChildren(make('p',{class:'notice warning'},'Não foi possível carregar o plano. Confira a conexão e tente novamente.'),make('button',{class:'btn',type:'button',onClick:()=>location.reload()},'Recarregar'));}
+})();

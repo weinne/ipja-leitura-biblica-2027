@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#173D30">
+  <meta name="description" content="A Bíblia toda em 2027. Acompanhe seu plano de leitura bíblica com a Igreja Presbiteriana do Jardim América.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Leitura IPJA">
+  <title>Leitura bíblica 2027 | IPJA</title>
+  <link rel="icon" href="./assets/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./assets/fonts.css">
+  <link rel="stylesheet" href="./assets/app.css">
+  <script defer src="./assets/app.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="shell brandbar"><a href="https://ipjagyn.org.br/" class="brand" aria-label="Site da Igreja Presbiteriana do Jardim América"><img src="./assets/icon-192.png" alt="" width="48" height="48"><span>Igreja Presbiteriana<br>do Jardim América</span></a><a class="church-link" href="https://ipjagyn.org.br/">Site da igreja ↗</a></div>
+</header>
+<main class="shell">
+  <section class="intro">
+    <div><p class="eyebrow">Leitura bíblica · 2027</p><h1>A Bíblia toda em um ano.</h1><p class="intro-copy">Caminhemos juntos pela Palavra de Deus.</p></div>
+    <div class="progress-card" aria-label="Progresso anual"><div class="progress-head"><span>Seu progresso</span><strong id="percent">0%</strong></div><progress id="annual-progress" value="0" max="100"></progress><p id="progress-label">Carregando o plano…</p></div>
+  </section>
+  <p id="storage-warning" class="notice warning" role="alert" hidden>Não foi possível salvar o progresso neste aparelho. Verifique as configurações de armazenamento do navegador.</p>
+  <nav class="tabs" aria-label="Navegação">
+    <a href="#hoje" data-page="hoje">Hoje</a>
+    <a href="#plano" data-page="plano">Plano anual</a>
+    <a href="#sobre" data-page="sobre">Sobre</a>
+  </nav>
+  <section id="screen" aria-live="polite" tabindex="-1"><p class="notice">Carregando o plano de leitura…</p></section>
+  <noscript><p class="notice">Ative o JavaScript para acompanhar suas leituras.</p></noscript>
+  <footer class="foot"><span>IPJA · Goiânia</span><a href="https://ipjagyn.org.br/">ipjagyn.org.br</a></footer>
+</main>
+</body>
+</html>
