@@ -2,6 +2,7 @@
 const $ = s => document.querySelector(s);
 const KEY = 'ipja.leitura.2027';
 const FONT_KEY = 'ipja.leitura.fontSize';
+const VOICE_KEY = 'ipja.leitura.voice';
 const MAIN_YEAR = 2027;
 const FIRST = MAIN_YEAR + '-01-01', LAST = MAIN_YEAR + '-12-31';
 const fmt = new Intl.DateTimeFormat('pt-BR', { day:'numeric', month:'long' });
@@ -97,34 +98,61 @@ async function getBibleBook(slug) {
   bookCache.set(slug, data);
   return data;
 }
-function hasPtVoice() {
-  if (!canSpeak()) return false;
+function getPtVoices() {
+  if (!canSpeak()) return [];
   const voices = window.speechSynthesis.getVoices() || [];
-  return voices.some(v => (v.lang || '').toLowerCase().startsWith('pt'));
+  return voices.filter(v => (v.lang || '').toLowerCase().startsWith('pt'));
+}
+function hasPtVoice() {
+  return getPtVoices().length > 0;
 }
 function canSpeak() {
   return typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
 }
-function pickPtBrMaleVoice() {
-  if (!canSpeak()) return null;
-  const voices = window.speechSynthesis.getVoices() || [];
-  if (!voices.length) return null;
+function readSavedVoice() {
+  try { return localStorage.getItem(VOICE_KEY) || ''; } catch { return ''; }
+}
+function saveVoice(uri) {
+  try { if (uri) localStorage.setItem(VOICE_KEY, uri); else localStorage.removeItem(VOICE_KEY); } catch {}
+}
+function voiceLabel(v) {
+  const n = (v.name || v.voiceURI || 'Voz')
+    .replace(/^Microsoft\s+/i, '')
+    .replace(/\s+Online\s*\(Natural\)\s*/i, ' ')
+    .replace(/\s*-\s*Portuguese\s*\(Brazil\)\s*/i, '')
+    .replace(/\s*\(Brasil\)\s*/i, '')
+    .trim();
+  const m = n.match(/^pt-br-x-([a-z0-9]+)(?:-(local|network))?$/i);
+  if (m) return 'Voz ' + m[1].toUpperCase() + (m[2] === 'network' ? ' (online)' : m[2] === 'local' ? ' (local)' : '');
+  return n;
+}
+function sortPtVoices(pt) {
   const maleNames = ['antonio','antônio','humberto','donato','fabio','fábio','julio','júlio','nicolau','valerio','valério','daniel','felipe','joaquim','ricardo','thiago','tiago','paulo','rafael','carlos','joao','joão','lucas','marcos','pedro','gabriel','bruno','andre','andré','eduardo','henrique','fernando','rodrigo','mateus','male','masculin'];
   const femaleNames = ['francisca','thalita','maria','luciana','fernanda','vitoria','vitória','brenda','elza','giovanna','leila','leticia','letícia','manuela','raquel','yara','joana','camila','female','feminin'];
   const score = v => {
     const lang = (v.lang || '').toLowerCase();
-    if (!lang.startsWith('pt')) return -999;
     const name = (v.name || '').toLowerCase();
+    const uri = (v.voiceURI || '').toLowerCase();
     let s = lang === 'pt-br' || lang.startsWith('pt_br') ? 40 : 15;
     if (maleNames.some(k => name.includes(k))) s += 60;
     if (femaleNames.some(k => name.includes(k))) s -= 40;
+    // Códigos masculinos conhecidos do Google TTS no Android (ptd/pte)
+    if (/-x-(ptd|pte)\b/.test(name) || /-x-(ptd|pte)\b/.test(uri)) s += 35;
+    if (/-x-(afs|ptc)\b/.test(name) || /-x-(afs|ptc)\b/.test(uri)) s -= 15;
     if (/natural|neural|online|enhanced|premium/.test(name)) s += 15;
     if (v.localService) s += 5;
     return s;
   };
-  const pt = voices.filter(v => (v.lang || '').toLowerCase().startsWith('pt'));
+  return [...pt].sort((a, b) => score(b) - score(a));
+}
+function pickPtBrMaleVoice() {
+  const pt = sortPtVoices(getPtVoices());
   if (!pt.length) return null;
-  pt.sort((a, b) => score(b) - score(a));
+  const saved = readSavedVoice();
+  if (saved) {
+    const match = pt.find(v => v.voiceURI === saved || v.name === saved);
+    if (match) return match;
+  }
   return pt[0];
 }
 async function openReader(date, index, reading, onToggle) {
@@ -156,20 +184,38 @@ async function openReader(date, index, reading, onToggle) {
   let activeEl = null;
   const clearHighlight = () => { if (activeEl) { activeEl.classList.remove('speaking'); activeEl = null; } };
   const audioBar = make('div', {class:'reader-audio', hidden:true});
+  const audioRow = make('div', {class:'reader-audio-row'});
   const listenBtn = canSpeak() ? make('button', {type:'button', class:'reader-ctrl reader-listen', 'aria-label':'Ouvir leitura', title:'Ouvir leitura', hidden:true, disabled:true}) : null;
+  const audioStatus = make('span', {class:'reader-audio-status', role:'status'});
+  const pauseBtn = make('button', {type:'button', class:'reader-audio-btn'}, 'Pausar');
+  const rateBtn = make('button', {type:'button', class:'reader-audio-btn', 'aria-label':'Velocidade da narração'}, '1×');
+  const stopBtn = make('button', {type:'button', class:'reader-audio-btn'}, 'Parar');
+  const voiceSelect = make('select', {class:'reader-voice', 'aria-label':'Voz da narração', hidden:true});
+  audioRow.append(pauseBtn, rateBtn, stopBtn, audioStatus);
+  audioBar.append(audioRow, voiceSelect);
+
+  const populateVoices = () => {
+    const pt = sortPtVoices(getPtVoices());
+    if (pt.length <= 1) { voiceSelect.hidden = true; return; }
+    const active = pickPtBrMaleVoice();
+    const activeUri = active ? active.voiceURI : '';
+    const opts = pt.map(v => {
+      const opt = make('option', {value: v.voiceURI}, voiceLabel(v));
+      if (v.voiceURI === activeUri) opt.selected = true;
+      return opt;
+    });
+    voiceSelect.replaceChildren(...opts);
+    voiceSelect.hidden = false;
+  };
   const updateListenVisibility = () => {
     if (!listenBtn) return;
     listenBtn.hidden = !hasPtVoice();
+    populateVoices();
   };
   updateListenVisibility();
   if (canSpeak() && window.speechSynthesis.addEventListener) {
     window.speechSynthesis.addEventListener('voiceschanged', updateListenVisibility);
   }
-  const audioStatus = make('span', {class:'reader-audio-status', role:'status'});
-  const pauseBtn = make('button', {type:'button', class:'reader-audio-btn'}, 'Pausar');
-  const rateBtn = make('button', {type:'button', class:'reader-audio-btn', 'aria-label':'Velocidade da narração'}, '1×');
-  const stopBtn = make('button', {type:'button', class:'reader-audio-btn'}, 'Parar');
-  audioBar.append(pauseBtn, rateBtn, stopBtn, audioStatus);
 
   const syncAudioUI = () => {
     if (!listenBtn) return;
@@ -192,6 +238,7 @@ async function openReader(date, index, reading, onToggle) {
     clearHighlight();
     pauseBtn.hidden = false;
     rateBtn.hidden = false;
+    populateVoices();
     stopBtn.textContent = 'Parar';
     if (canSpeak()) { try { window.speechSynthesis.cancel(); } catch {} }
     syncAudioUI();
@@ -216,6 +263,7 @@ async function openReader(date, index, reading, onToggle) {
       audioBar.hidden = false;
       pauseBtn.hidden = true;
       rateBtn.hidden = true;
+      voiceSelect.hidden = true;
       stopBtn.textContent = 'Fechar';
       audioStatus.textContent = 'Narração indisponível neste navegador.';
       if (listenBtn) { listenBtn.classList.remove('active'); listenBtn.setAttribute('aria-pressed', 'false'); }
@@ -242,6 +290,7 @@ async function openReader(date, index, reading, onToggle) {
     utt.onerror = failUnavailable;
     pauseBtn.hidden = false;
     rateBtn.hidden = false;
+    populateVoices();
     stopBtn.textContent = 'Parar';
     try { window.speechSynthesis.cancel(); } catch {}
     window.speechSynthesis.speak(utt);
@@ -270,6 +319,10 @@ async function openReader(date, index, reading, onToggle) {
     speakRate = speakRate === 1 ? 1.25 : speakRate === 1.25 ? 1.5 : 1;
     if (speakState === 'playing') speakCurrent();
     else syncAudioUI();
+  });
+  voiceSelect.addEventListener('change', () => {
+    saveVoice(voiceSelect.value);
+    if (speakState === 'playing') speakCurrent();
   });
 
   const cleanup = () => {
