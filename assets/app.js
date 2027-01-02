@@ -4,6 +4,7 @@ const KEY = 'ipja.leitura.2027';
 const HL_KEY = 'ipja.leitura.highlights';
 const FONT_KEY = 'ipja.leitura.fontSize';
 const VOICE_KEY = 'ipja.leitura.voice';
+const REMINDER_KEY = 'ipja.leitura.reminderTime';
 const MAIN_YEAR = 2027;
 const FIRST = MAIN_YEAR + '-01-01', LAST = MAIN_YEAR + '-12-31';
 const fmt = new Intl.DateTimeFormat('pt-BR', { day:'numeric', month:'long' });
@@ -788,13 +789,144 @@ async function importProgress(e){
   }catch{feedback.textContent='Arquivo inválido. Selecione um backup exportado por este aplicativo.';}
   e.target.value='';
 }
+function readReminderTime() {
+  try {
+    const v = localStorage.getItem(REMINDER_KEY) || '';
+    return /^\d\d:\d\d$/.test(v) ? v : '07:00';
+  } catch { return '07:00'; }
+}
+function saveReminderTime(v) {
+  try { if (/^\d\d:\d\d$/.test(v)) localStorage.setItem(REMINDER_KEY, v); } catch {}
+}
+function nextReadingDate() {
+  let d = clamp(today());
+  if (fromISO(d).getDay() === 0 && d < LAST) d = add(d, 1);
+  return d;
+}
+function reminderAppUrl() {
+  if (typeof location === 'object' && location.origin && location.origin !== 'null') {
+    return location.origin + (location.pathname || '/');
+  }
+  return '';
+}
+function reminderDates(timeStr) {
+  const [hh, mm] = (/^\d\d:\d\d$/.test(timeStr) ? timeStr : '07:00').split(':').map(Number);
+  const start = nextReadingDate();
+  const ymd = start.replace(/-/g, '');
+  const endMin = hh * 60 + mm + 15;
+  const eh = Math.min(23, Math.floor(endMin / 60));
+  const em = endMin >= 24 * 60 ? 59 : endMin % 60;
+  const pad = n => String(n).padStart(2, '0');
+  return {
+    start: ymd + 'T' + pad(hh) + pad(mm) + '00',
+    end: ymd + 'T' + pad(eh) + pad(em) + '00'
+  };
+}
+function buildReminderIcs(timeStr) {
+  const { start, end } = reminderDates(timeStr);
+  const url = reminderAppUrl();
+  const desc = 'Hora da sua leitura bíblica diária.' + (url ? '\\n' + url : '');
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  return [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//IPJA//Leitura Biblica 2027//PT',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'BEGIN:VEVENT',
+    'UID:ipja-leitura-2027-lembrete@ipjagyn.org.br',
+    'DTSTAMP:' + stamp,
+    'DTSTART:' + start,
+    'DTEND:' + end,
+    'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA;UNTIL=20271231T235959Z',
+    'SUMMARY:Leitura Bíblica 2027 — IPJA',
+    'DESCRIPTION:' + desc,
+    url ? 'URL:' + url : null,
+    'BEGIN:VALARM',
+    'TRIGGER:PT0M',
+    'ACTION:DISPLAY',
+    'DESCRIPTION:Hora da leitura bíblica 2027 — IPJA',
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR'
+  ].filter(Boolean).join('\r\n') + '\r\n';
+}
+function googleCalendarUrl(timeStr) {
+  const { start, end } = reminderDates(timeStr);
+  const url = reminderAppUrl();
+  const details = 'Hora da sua leitura bíblica diária.' + (url ? '\n' + url : '');
+  const fields = {
+    action: 'TEMPLATE',
+    text: 'Leitura Bíblica 2027 — IPJA',
+    dates: start + '/' + end,
+    recur: 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR,SA;UNTIL=20271231T235959Z',
+    details
+  };
+  return 'https://calendar.google.com/calendar/render?' + Object.entries(fields).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
+}
+function openReminderIcs(timeStr, feedbackEl) {
+  const ics = buildReminderIcs(timeStr);
+  const ua = (typeof navigator === 'object' && navigator.userAgent) || '';
+  const isIOS = /iP(hone|ad|od)/i.test(ua);
+  if (isIOS) {
+    // No Safari iOS, abrir text/calendar diretamente exibe a prévia nativa do Calendário.
+    location.href = 'data:text/calendar;charset=utf-8,' + encodeURIComponent(ics);
+    return;
+  }
+  const blob = new Blob([ics], {type:'text/calendar;charset=utf-8'});
+  const url = URL.createObjectURL(blob);
+  const a = make('a', {href:url, download:'leitura-ipja-2027.ics'});
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  if (feedbackEl) {
+    feedbackEl.textContent = 'Toque em “Abrir” no aviso do navegador para adicionar à agenda do seu aparelho.';
+    feedbackEl.hidden = false;
+  }
+}
 function aboutPage(){
   const installed=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
   const importInput=make('input',{type:'file',accept:'.json,application/json',hidden:true,onChange:importProgress});
   const hl = readHighlights();
   const hlCount = Object.values(hl).reduce((sum, list) => sum + list.length, 0);
+  const ua = (typeof navigator === 'object' && navigator.userAgent) || '';
+  const isMobile = /Android|iP(hone|ad|od)|Mobile/i.test(ua);
+  let reminderTime = readReminderTime();
+  const timeInput = make('input', {
+    id: 'reminder-time',
+    type: 'time',
+    class: 'reminder-time',
+    value: reminderTime,
+    onChange: e => {
+      reminderTime = e.target.value || '07:00';
+      saveReminderTime(reminderTime);
+      gcalLink.setAttribute('href', googleCalendarUrl(reminderTime));
+    }
+  });
+  const gcalLink = make('a', {
+    href: googleCalendarUrl(reminderTime),
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    class: isMobile ? 'btn secondary' : 'btn'
+  }, 'Google Agenda ↗');
+  const reminderFeedback = make('p', {class:'install-note', role:'status', hidden:true});
+  const icsBtn = make('button', {
+    type: 'button',
+    class: isMobile ? 'btn' : 'btn secondary',
+    onClick: () => openReminderIcs(reminderTime, reminderFeedback)
+  }, 'Agenda do aparelho');
+  const reminderCard = make('article', {class:'card'},
+    make('h3', {}, 'Lembrete diário'),
+    make('p', {}, 'Adicione à sua agenda um aviso de segunda a sábado até o fim de 2027 (domingos livres).'),
+    make('div', {class:'reminder-row'},
+      make('label', {for:'reminder-time', class:'reminder-label'}, 'Horário'),
+      timeInput
+    ),
+    make('div', {class:'actions'}, isMobile ? icsBtn : gcalLink, isMobile ? gcalLink : icsBtn),
+    reminderFeedback
+  );
   return [
     make('article',{class:'card install-card'},make('h3',{},'Instale no celular'),installed?make('p',{},'O aplicativo já está aberto em modo instalado.'):make('div',{},installPrompt?make('button',{class:'btn install',type:'button',onClick:async()=>{const p=installPrompt;installPrompt=null;await p.prompt();await p.userChoice;render();}},'Instalar aplicativo'):null,make('p',{},'No Android, use a opção “Instalar app” ou “Adicionar à tela inicial” no menu do navegador. No iPhone, abra no Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.')),make('p',{class:'install-note'},'Depois do primeiro acesso completo, as leituras também ficam disponíveis sem conexão.')),
+    reminderCard,
     make('article',{class:'card'},make('h2',{},'Sobre o plano'),make('p',{},'Caminhemos juntos pela Palavra de Deus. Acompanhe três leituras de segunda a sábado ao longo de 2027. Use os domingos para o culto e, se necessário, para colocar as leituras em dia.'),make('ol',{},make('li',{},'Leia os textos previstos para cada dia.'),make('li',{},'Marque cada leitura concluída.'),make('li',{},'Ore, pedindo a Deus entendimento e obediência à sua Palavra.')),make('p',{class:'install-note'},'Toque em qualquer versículo no leitor para destacar, copiar ou compartilhar. O leitor usa a Biblica® Open Nova Bíblia Viva 2007™ (ONBV, CC BY-SA 4.0) como texto de apoio, com atalhos para NAA e ARA no Bíblia Online.')),
     make('article',{class:'card'},make('h3',{},'Seu progresso'),make('p',{},'As marcações e destaques ficam guardados neste navegador. Não há conta nem sincronização automática. Faça um backup antes de trocar de aparelho ou apagar os dados do site.'),hlCount?make('p',{class:'install-note'},hlCount+(hlCount===1?' versículo destacado incluído':' versículos destacados incluídos')+' no backup.'):null,make('div',{class:'actions'},make('button',{class:'btn',type:'button',onClick:exportProgress},'Exportar progresso'),make('button',{class:'btn secondary',type:'button',onClick:()=>importInput.click()},'Importar progresso')),importInput,make('p',{id:'backup-feedback',role:'status'})),
     make('article',{class:'card'},make('h3',{},'Igreja Presbiteriana do Jardim América'),make('p',{},'Goiânia, Goiás'),make('a',{href:'https://ipjagyn.org.br/',class:'text-link'},'Visite o site da IPJA'))];
